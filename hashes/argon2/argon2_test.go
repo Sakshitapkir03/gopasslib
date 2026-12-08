@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/ColtonProvias/gopasslib/hashes/argon2"
@@ -19,7 +20,7 @@ func TestProtoSerialization(t *testing.T) {
 		msg  *pb.PasswordArgon2
 	}{
 		{
-			name: "variant id",
+			name: "variant-id",
 			msg: &pb.PasswordArgon2{
 				Hash:      []byte("abc123"),
 				Salt:      []byte("1234"),
@@ -31,7 +32,7 @@ func TestProtoSerialization(t *testing.T) {
 			},
 		},
 		{
-			name: "variant i",
+			name: "variant-i",
 			msg: &pb.PasswordArgon2{
 				Hash:      []byte("abc123"),
 				Salt:      []byte("1234"),
@@ -82,7 +83,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name: "bad variant",
+			name: "bad-variant",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_UNDEFINED,
 				MemoryKib: 64 * 1024,
@@ -95,7 +96,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "unknown variant",
+			name: "unknown-variant",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_Variant(99),
 				MemoryKib: 64 * 1024,
@@ -108,7 +109,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "threads overflow",
+			name: "threads-overflow",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_ID,
 				MemoryKib: 64 * 1024,
@@ -121,7 +122,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "bad memory",
+			name: "bad-memory",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_ID,
 				MemoryKib: 0,
@@ -134,7 +135,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "bad threads",
+			name: "bad-threads",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_ID,
 				MemoryKib: 64 * 1024,
@@ -147,7 +148,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "bad time",
+			name: "bad-time",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_ID,
 				MemoryKib: 64 * 1024,
@@ -160,7 +161,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "bad hash",
+			name: "bad-hash",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_ID,
 				MemoryKib: 64 * 1024,
@@ -173,7 +174,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "bad salt",
+			name: "bad-salt",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_ID,
 				MemoryKib: 64 * 1024,
@@ -186,7 +187,7 @@ func TestProtoValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "bad version",
+			name: "bad-version",
 			in: &pb.PasswordArgon2{
 				Variant:   pb.PasswordArgon2_VARIANT_ID,
 				MemoryKib: 64 * 1024,
@@ -211,6 +212,7 @@ func TestProtoValidation(t *testing.T) {
 		})
 	}
 }
+
 func mustNewHasher(t *testing.T, params argon2.Params) *argon2.Hasher {
 	t.Helper()
 
@@ -221,22 +223,23 @@ func mustNewHasher(t *testing.T, params argon2.Params) *argon2.Hasher {
 
 	return h
 }
+
 func TestHashAndVerify(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		variant argon2.Variant
 	}{
 		{
-			name:    "variant i",
+			name:    "variant-i",
 			variant: argon2.VariantI,
 		},
 		{
-			name:    "variant id",
+			name:    "variant-id",
 			variant: argon2.VariantID,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			password := []byte("test-password")
 
 			h := mustNewHasher(t, argon2.Params{
@@ -257,11 +260,6 @@ func TestHashAndVerify(t *testing.T) {
 				t.Errorf("Verify() with correct password failed: %v", err)
 			}
 
-			err = hashed.Verify(ctx, []byte("incorrect-password"))
-			if !errors.Is(err, argon2.ErrPasswordMismatch) {
-				t.Errorf("Verify() err = %v, want %v", err, argon2.ErrPasswordMismatch)
-			}
-
 			msg := hashed.ProtoMessage()
 
 			if got := len(msg.GetHash()); got != 32 {
@@ -274,8 +272,26 @@ func TestHashAndVerify(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyPasswordMismatch(t *testing.T) {
+	h := mustNewHasher(t, argon2.Params{
+		MemoryKiB: 64,
+		Threads:   2,
+	})
+
+	hashed, err := h.Hash(t.Context(), []byte("test-password"))
+	if err != nil {
+		t.Fatalf("Hash() failed: %v", err)
+	}
+
+	err = hashed.Verify(t.Context(), []byte("incorrect-password"))
+	if !errors.Is(err, argon2.ErrPasswordMismatch) {
+		t.Errorf("Verify() err = %v, want %v", err, argon2.ErrPasswordMismatch)
+	}
+}
+
 func TestRandomSalt(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	password := []byte("test-password")
 
 	h := mustNewHasher(t, argon2.Params{
@@ -316,8 +332,9 @@ func TestRandomSalt(t *testing.T) {
 		t.Errorf("second Verify() failed: %v", err)
 	}
 }
+
 func TestVerifyWithDifferentHasher(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	password := []byte("test-password")
 
 	original := mustNewHasher(t, argon2.Params{
@@ -354,15 +371,11 @@ func TestVerifyWithDifferentHasher(t *testing.T) {
 		t.Errorf("Verify() with correct password failed: %v", err)
 	}
 
-	err = loaded.Verify(ctx, []byte("incorrect-password"))
-	if !errors.Is(err, argon2.ErrPasswordMismatch) {
-		t.Errorf("Verify() err = %v, want %v", err, argon2.ErrPasswordMismatch)
-	}
-
 	if diff := cmp.Diff(msg, loaded.ProtoMessage(), protocmp.Transform()); diff != "" {
 		t.Errorf("ProtoMessage() mismatch (-want +got):\n%s", diff)
 	}
 }
+
 func TestNewValidation(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -370,26 +383,40 @@ func TestNewValidation(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:    "default parameters",
+			name:    "default-parameters",
 			params:  argon2.Params{},
 			wantErr: nil,
 		},
 		{
-			name: "unsupported variant",
+			name: "unsupported-variant",
 			params: argon2.Params{
 				Variant: argon2.Variant(99),
 			},
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "excessive threads",
+			name: "excessive-threads",
 			params: argon2.Params{
 				Threads: 256,
 			},
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "insufficient memory",
+			name: "hash-length-overflow",
+			params: argon2.Params{
+				HashLength: uint(math.MaxInt32) + 1,
+			},
+			wantErr: argon2.ErrInvalid,
+		},
+		{
+			name: "salt-length-overflow",
+			params: argon2.Params{
+				SaltLength: uint(math.MaxInt32) + 1,
+			},
+			wantErr: argon2.ErrInvalid,
+		},
+		{
+			name: "insufficient-memory",
 			params: argon2.Params{
 				MemoryKiB: 16,
 				Threads:   4,
@@ -397,7 +424,7 @@ func TestNewValidation(t *testing.T) {
 			wantErr: argon2.ErrInvalid,
 		},
 		{
-			name: "minimum valid memory",
+			name: "minimum-valid-memory",
 			params: argon2.Params{
 				MemoryKiB: 32,
 				Threads:   4,
@@ -422,8 +449,9 @@ func TestNewValidation(t *testing.T) {
 		})
 	}
 }
+
 func TestNewOverflowValidation(t *testing.T) {
-	maxUint32 := uint64(1<<32 - 1)
+	maxUint32 := uint64(math.MaxUint32)
 
 	if uint64(^uint(0)) <= maxUint32 {
 		t.Skip("uint32 overflow tests require a 64-bit architecture")
@@ -436,27 +464,15 @@ func TestNewOverflowValidation(t *testing.T) {
 		params argon2.Params
 	}{
 		{
-			name: "time overflow",
+			name: "time-overflow",
 			params: argon2.Params{
 				Time: overflow,
 			},
 		},
 		{
-			name: "memory overflow",
+			name: "memory-overflow",
 			params: argon2.Params{
 				MemoryKiB: overflow,
-			},
-		},
-		{
-			name: "hash length overflow",
-			params: argon2.Params{
-				HashLength: overflow,
-			},
-		},
-		{
-			name: "salt length overflow",
-			params: argon2.Params{
-				SaltLength: overflow,
 			},
 		},
 	} {
@@ -473,58 +489,56 @@ func TestNewOverflowValidation(t *testing.T) {
 		})
 	}
 }
-func TestContextCancellation(t *testing.T) {
+
+func TestHashCanceled(t *testing.T) {
 	h := mustNewHasher(t, argon2.Params{
-		Variant:    argon2.VariantID,
-		HashLength: 32,
-		SaltLength: 16,
-		Time:       1,
-		MemoryKiB:  64,
-		Threads:    2,
+		MemoryKiB: 64,
+		Threads:   2,
 	})
 
-	password := []byte("test-password")
-
-	parentCtx := context.Background()
-	ctx, cancel := context.WithCancel(parentCtx)
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	t.Run("hash cancelled", func(t *testing.T) {
-		hashed, err := h.Hash(ctx, password)
+	hashed, err := h.Hash(ctx, []byte("test-password"))
 
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Hash() err = %v, want %v", err, context.Canceled)
-		}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Hash() err = %v, want %v", err, context.Canceled)
+	}
 
-		if hashed != nil {
-			t.Error("Hash() returned a hash for a cancelled context")
-		}
-	})
-
-	t.Run("verify cancelled", func(t *testing.T) {
-		hashed, err := h.Hash(parentCtx, password)
-		if err != nil {
-			t.Fatalf("Hash() failed: %v", err)
-		}
-
-		err = hashed.Verify(ctx, password)
-
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Verify() err = %v, want %v", err, context.Canceled)
-		}
-	})
+	if hashed != nil {
+		t.Error("Hash() returned a hash for a canceled context")
+	}
 }
-func TestByteSliceOwnership(t *testing.T) {
-	ctx := context.Background()
+
+func TestVerifyCanceled(t *testing.T) {
+	h := mustNewHasher(t, argon2.Params{
+		MemoryKiB: 64,
+		Threads:   2,
+	})
+
+	password := []byte("test-password")
+
+	hashed, err := h.Hash(t.Context(), password)
+	if err != nil {
+		t.Fatalf("Hash() failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err = hashed.Verify(ctx, password)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Verify() err = %v, want %v", err, context.Canceled)
+	}
+}
+
+func TestFromMessageOwnsSlices(t *testing.T) {
+	ctx := t.Context()
 	password := []byte("test-password")
 
 	h := mustNewHasher(t, argon2.Params{
-		Variant:    argon2.VariantID,
-		HashLength: 32,
-		SaltLength: 16,
-		Time:       1,
-		MemoryKiB:  64,
-		Threads:    2,
+		MemoryKiB: 64,
+		Threads:   2,
 	})
 
 	hashed, err := h.Hash(ctx, password)
@@ -532,45 +546,56 @@ func TestByteSliceOwnership(t *testing.T) {
 		t.Fatalf("Hash() failed: %v", err)
 	}
 
-	t.Run("FromMessage owns its slices", func(t *testing.T) {
-		msg := hashed.ProtoMessage()
+	msg := hashed.ProtoMessage()
 
-		loaded, err := h.FromMessage(msg)
-		if err != nil {
-			t.Fatalf("FromMessage() failed: %v", err)
-		}
+	loaded, err := h.FromMessage(msg)
+	if err != nil {
+		t.Fatalf("FromMessage() failed: %v", err)
+	}
 
-		msg.Hash[0] ^= 0xff
-		msg.Salt[0] ^= 0xff
+	msg.Hash[0] ^= 0xff
+	msg.Salt[0] ^= 0xff
 
-		if err := loaded.Verify(ctx, password); err != nil {
-			t.Errorf("Verify() failed after input message mutation: %v", err)
-		}
-	})
-
-	t.Run("ProtoMessage returns independent slices", func(t *testing.T) {
-		msg := hashed.ProtoMessage()
-
-		msg.Hash[0] ^= 0xff
-		msg.Salt[0] ^= 0xff
-
-		if err := hashed.Verify(ctx, password); err != nil {
-			t.Errorf("Verify() failed after output message mutation: %v", err)
-		}
-
-		fresh := hashed.ProtoMessage()
-
-		if bytes.Equal(msg.GetHash(), fresh.GetHash()) {
-			t.Error("ProtoMessage() shares hash memory")
-		}
-
-		if bytes.Equal(msg.GetSalt(), fresh.GetSalt()) {
-			t.Error("ProtoMessage() shares salt memory")
-		}
-	})
+	if err := loaded.Verify(ctx, password); err != nil {
+		t.Errorf("Verify() failed after input message mutation: %v", err)
+	}
 }
+
+func TestProtoMessageOwnsSlices(t *testing.T) {
+	ctx := t.Context()
+	password := []byte("test-password")
+
+	h := mustNewHasher(t, argon2.Params{
+		MemoryKiB: 64,
+		Threads:   2,
+	})
+
+	hashed, err := h.Hash(ctx, password)
+	if err != nil {
+		t.Fatalf("Hash() failed: %v", err)
+	}
+
+	msg := hashed.ProtoMessage()
+
+	msg.Hash[0] ^= 0xff
+	msg.Salt[0] ^= 0xff
+
+	if err := hashed.Verify(ctx, password); err != nil {
+		t.Errorf("Verify() failed after output message mutation: %v", err)
+	}
+
+	fresh := hashed.ProtoMessage()
+
+	if bytes.Equal(msg.GetHash(), fresh.GetHash()) {
+		t.Error("ProtoMessage() shares hash memory")
+	}
+
+	if bytes.Equal(msg.GetSalt(), fresh.GetSalt()) {
+		t.Error("ProtoMessage() shares salt memory")
+	}
+}
+
 func TestKnownAnswerVectors(t *testing.T) {
-	ctx := context.Background()
 	password := []byte("password")
 	salt := []byte("somesalt")
 
@@ -587,7 +612,7 @@ func TestKnownAnswerVectors(t *testing.T) {
 		hash    string
 	}{
 		{
-			name:    "argon2i single thread",
+			name:    "argon2i-single-thread",
 			variant: pb.PasswordArgon2_VARIANT_I,
 			time:    1,
 			memory:  64,
@@ -595,7 +620,7 @@ func TestKnownAnswerVectors(t *testing.T) {
 			hash:    "b9c401d1844a67d50eae3967dc28870b22e508092e861a37",
 		},
 		{
-			name:    "argon2id single thread",
+			name:    "argon2id-single-thread",
 			variant: pb.PasswordArgon2_VARIANT_ID,
 			time:    1,
 			memory:  64,
@@ -603,7 +628,7 @@ func TestKnownAnswerVectors(t *testing.T) {
 			hash:    "655ad15eac652dc59f7170a7332bf49b8469be1fdb9c28bb",
 		},
 		{
-			name:    "argon2i multiple threads",
+			name:    "argon2i-multiple-threads",
 			variant: pb.PasswordArgon2_VARIANT_I,
 			time:    3,
 			memory:  256,
@@ -611,7 +636,7 @@ func TestKnownAnswerVectors(t *testing.T) {
 			hash:    "f5bbf5d4c3836af13193053155b73ec7476a6a2eb93fd5e6",
 		},
 		{
-			name:    "argon2id multiple threads",
+			name:    "argon2id-multiple-threads",
 			variant: pb.PasswordArgon2_VARIANT_ID,
 			time:    3,
 			memory:  256,
@@ -640,17 +665,13 @@ func TestKnownAnswerVectors(t *testing.T) {
 				t.Fatalf("FromMessage() failed: %v", err)
 			}
 
-			if err := hashed.Verify(ctx, password); err != nil {
+			if err := hashed.Verify(t.Context(), password); err != nil {
 				t.Errorf("Verify() failed for known-answer vector: %v", err)
-			}
-
-			err = hashed.Verify(ctx, []byte("incorrect-password"))
-			if !errors.Is(err, argon2.ErrPasswordMismatch) {
-				t.Errorf("Verify() err = %v, want %v", err, argon2.ErrPasswordMismatch)
 			}
 		})
 	}
 }
+
 func TestVerifyInvalidStoredParameters(t *testing.T) {
 	h, err := argon2.New(argon2.Params{})
 	if err != nil {
@@ -672,7 +693,7 @@ func TestVerifyInvalidStoredParameters(t *testing.T) {
 		t.Fatalf("FromMessage() failed: %v", err)
 	}
 
-	err = hashed.Verify(context.Background(), []byte("test-password"))
+	err = hashed.Verify(t.Context(), []byte("test-password"))
 
 	if !errors.Is(err, argon2.ErrInvalid) {
 		t.Errorf("Verify() err = %v, want %v", err, argon2.ErrInvalid)

@@ -132,32 +132,36 @@ func New(params Params) (*Hasher, error) {
 	params.applyDefaults()
 
 	if params.Variant != VariantI && params.Variant != VariantID {
-		return nil, fmt.Errorf("unsupported variant: %w", ErrInvalid)
+		return nil, fmt.Errorf("%w: unsupported variant", ErrInvalid)
 	}
 
 	if params.Threads > math.MaxUint8 {
-		return nil, fmt.Errorf("threads exceed maximum value: %w", ErrInvalid)
+		return nil, fmt.Errorf("%w: threads exceeds maximum value %d (got %d)", ErrInvalid, math.MaxUint8, params.Threads)
 	}
 
 	if params.Time > math.MaxUint32 {
-		return nil, fmt.Errorf("time exceeds maximum value: %w", ErrInvalid)
+		return nil, fmt.Errorf("%w: time exceeds maximum value %d (got %d)", ErrInvalid, uint64(math.MaxUint32), params.Time)
 	}
 
-	if params.MemoryKiB > math.MaxUint32 ||
-		uint64(params.MemoryKiB) > uint64(math.MaxInt)/1024 {
-		return nil, fmt.Errorf("memory exceeds maximum value: %w", ErrInvalid)
+	if params.MemoryKiB > math.MaxUint32 {
+		return nil, fmt.Errorf("%w: memory exceeds maximum value %d KiB (got %d)", ErrInvalid, uint64(math.MaxUint32), params.MemoryKiB)
 	}
 
-	if params.HashLength > math.MaxUint32 || params.HashLength > uint(math.MaxInt) {
-		return nil, fmt.Errorf("hash length exceeds maximum value: %w", ErrInvalid)
+	if uint64(params.MemoryKiB) > uint64(math.MaxInt)/1024 {
+		return nil, fmt.Errorf("%w: memory exceeds maximum value %d KiB (got %d)", ErrInvalid, math.MaxInt/1024, params.MemoryKiB)
 	}
 
-	if params.SaltLength > math.MaxUint32 || params.SaltLength > uint(math.MaxInt) {
-		return nil, fmt.Errorf("salt length exceeds maximum value: %w", ErrInvalid)
+	if params.HashLength > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: hash length exceeds maximum value %d (got %d)", ErrInvalid, math.MaxInt32, params.HashLength)
 	}
 
+	if params.SaltLength > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: salt length exceeds maximum value %d (got %d)", ErrInvalid, math.MaxInt32, params.SaltLength)
+	}
+
+	// RFC 9106, Section 3.1: memory size must be at least 8 times the degree of parallelism.
 	if params.MemoryKiB < 8*params.Threads {
-		return nil, fmt.Errorf("memory must be at least 8 KiB per thread: %w", ErrInvalid)
+		return nil, fmt.Errorf("%w: memory must be at least %d KiB (got %d)", ErrInvalid, 8*params.Threads, params.MemoryKiB)
 	}
 
 	return &Hasher{
@@ -170,90 +174,47 @@ func New(params Params) (*Hasher, error) {
 	}, nil
 }
 
-func deriveKey(
-	variant Variant,
-	input, salt []byte,
-	time, memory uint32,
-	threads uint8,
-	hashLength uint32,
-) ([]byte, error) {
+func deriveKey(variant Variant, input, salt []byte, time, memory uint32, threads uint8, hashLength uint32) ([]byte, error) {
 	if uint64(len(input)) > math.MaxUint32 {
-		return nil, fmt.Errorf("password length exceeds maximum value: %w", ErrInvalid)
-	}
-
-	if len(salt) == 0 || uint64(len(salt)) > math.MaxUint32 {
-		return nil, fmt.Errorf("invalid salt length: %w", ErrInvalid)
-	}
-
-	if threads == 0 {
-		return nil, fmt.Errorf("threads must be greater than 0: %w", ErrInvalid)
-	}
-
-	if time == 0 {
-		return nil, fmt.Errorf("time must be greater than 0: %w", ErrInvalid)
+		return nil, ErrInvalid
 	}
 
 	if memory < 8*uint32(threads) {
-		return nil, fmt.Errorf("memory must be at least 8 KiB per thread: %w", ErrInvalid)
+		return nil, ErrInvalid
 	}
 
 	if uint64(memory) > uint64(math.MaxInt)/1024 {
-		return nil, fmt.Errorf("memory exceeds maximum value: %w", ErrInvalid)
-	}
-
-	if hashLength == 0 || uint64(hashLength) > uint64(math.MaxInt) {
-		return nil, fmt.Errorf("invalid hash length: %w", ErrInvalid)
+		return nil, ErrInvalid
 	}
 
 	switch variant {
 	case VariantI:
-		return argon2.Key(
-			input, salt, time, memory, threads, hashLength,
-		), nil
+		return argon2.Key(input, salt, time, memory, threads, hashLength), nil
 	case VariantID:
-		return argon2.IDKey(
-			input, salt, time, memory, threads, hashLength,
-		), nil
+		return argon2.IDKey(input, salt, time, memory, threads, hashLength), nil
 	default:
-		return nil, fmt.Errorf("unsupported variant: %w", ErrInvalid)
+		return nil, ErrInvalid
 	}
 }
 
 // Hash runs the Argon2 algorithm on the provided password.
-// Context cancellation is checked before and after key derivation.
-// An Argon2 computation already in progress cannot be interrupted.
 func (h *Hasher) Hash(ctx context.Context, input []byte) (*HashedPassword, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("hash password: %w", err)
-	}
-
-	if h.saltLength == 0 ||
-		h.saltLength > math.MaxUint32 ||
-		h.saltLength > uint(math.MaxInt) {
-		return nil, fmt.Errorf("invalid salt length: %w", ErrInvalid)
+		return nil, err //nolint:wrapcheck // Return context errors unchanged.
 	}
 
 	salt := make([]byte, int(h.saltLength))
 	if _, err := rand.Read(salt); err != nil {
-		return nil, fmt.Errorf("generate salt: %w", err)
+		return nil, fmt.Errorf("random generation: %w", err)
 	}
 
-	hash, err := deriveKey(
-		h.variant,
-		input,
-		salt,
-		uint32(h.time),
-		uint32(h.memoryKiB),
-		uint8(h.threads),
-		uint32(h.hashLength),
-	)
+	hash, err := deriveKey(h.variant, input, salt, uint32(h.time), uint32(h.memoryKiB), uint8(h.threads), uint32(h.hashLength))
 	if err != nil {
 		return nil, err
 	}
 
 	if err := ctx.Err(); err != nil {
-		clear(hash)
-		return nil, fmt.Errorf("hash password: %w", err)
+		return nil, err //nolint:wrapcheck // Return context errors unchanged.
 	}
 
 	return &HashedPassword{
@@ -271,33 +232,43 @@ func (h *Hasher) validateMessage(msg *pb.PasswordArgon2) error {
 	var errs []error
 
 	if protoToVariant(msg.GetVariant()) == variantUndefined {
-		errs = append(errs, fmt.Errorf("unsupported variant: %w", ErrInvalid))
+		errs = append(errs, fmt.Errorf("%w: unsupported variant", ErrInvalid))
 	}
 
 	if len(msg.GetHash()) == 0 {
-		errs = append(errs, fmt.Errorf("empty hash: %w", ErrInvalid))
+		errs = append(errs, fmt.Errorf("%w: empty hash", ErrInvalid))
+	}
+
+	if len(msg.GetHash()) > math.MaxInt32 {
+		errs = append(errs, fmt.Errorf("%w: hash length exceeds maximum value %d (got %d)", ErrInvalid, math.MaxInt32, len(msg.GetHash())))
 	}
 
 	if len(msg.GetSalt()) == 0 {
-		errs = append(errs, fmt.Errorf("empty salt: %w", ErrInvalid))
+		errs = append(errs, fmt.Errorf("%w: empty salt", ErrInvalid))
+	}
+
+	if len(msg.GetSalt()) > math.MaxInt32 {
+		errs = append(errs, fmt.Errorf("%w: salt length exceeds maximum value %d (got %d)", ErrInvalid, math.MaxInt32, len(msg.GetSalt())))
 	}
 
 	if msg.GetThreads() == 0 {
-		errs = append(errs, fmt.Errorf("threads must be greater than 0: %w", ErrInvalid))
-	} else if msg.GetThreads() > math.MaxUint8 {
-		errs = append(errs, fmt.Errorf("threads exceed maximum value: %w", ErrInvalid))
+		errs = append(errs, fmt.Errorf("%w: threads must be greater than 0", ErrInvalid))
+	}
+
+	if msg.GetThreads() > math.MaxUint8 {
+		errs = append(errs, fmt.Errorf("%w: threads exceeds maximum value %d (got %d)", ErrInvalid, math.MaxUint8, msg.GetThreads()))
 	}
 
 	if msg.GetTime() == 0 {
-		errs = append(errs, fmt.Errorf("time must be greater than 0: %w", ErrInvalid))
+		errs = append(errs, fmt.Errorf("%w: time must be greater than 0", ErrInvalid))
 	}
 
 	if msg.GetMemoryKib() == 0 {
-		errs = append(errs, fmt.Errorf("memory must be greater than 0: %w", ErrInvalid))
+		errs = append(errs, fmt.Errorf("%w: memory must be greater than 0", ErrInvalid))
 	}
 
 	if msg.GetVersion() != version {
-		errs = append(errs, fmt.Errorf("only version 0x13 is supported, got 0x%x: %w", msg.GetVersion(), ErrInvalid))
+		errs = append(errs, fmt.Errorf("%w: only version 0x13 is supported, got 0x%x", ErrInvalid, msg.GetVersion()))
 	}
 
 	return errors.Join(errs...)
@@ -306,7 +277,6 @@ func (h *Hasher) validateMessage(msg *pb.PasswordArgon2) error {
 // FromMessage converts the Argon2 proto message into a HashedPassword instance.
 // Callers must ensure that serialized hashing parameters come from a trusted
 // source or enforce appropriate resource limits before verification.
-// Structural validation does not impose practical memory or CPU limits.
 func (h *Hasher) FromMessage(msg *pb.PasswordArgon2) (*HashedPassword, error) {
 	if err := h.validateMessage(msg); err != nil {
 		return nil, fmt.Errorf("invalid proto message: %w", err)
@@ -332,38 +302,18 @@ func (h *Hasher) FromString(_ string) (*HashedPassword, error) {
 }
 
 // Verify compares a given password against the stored password.
-// Context cancellation is checked before and after key derivation.
-// An Argon2 computation already in progress cannot be interrupted.
 func (hp *HashedPassword) Verify(ctx context.Context, input []byte) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("verify password: %w", err)
+		return err //nolint:wrapcheck // Return context errors unchanged.
 	}
 
-	if hp.threads > math.MaxUint8 {
-		return fmt.Errorf("threads exceed maximum value: %w", ErrInvalid)
-	}
-
-	if uint64(len(hp.hash)) > math.MaxUint32 {
-		return fmt.Errorf("hash length exceeds maximum value: %w", ErrInvalid)
-	}
-
-	hash, err := deriveKey(
-		hp.variant,
-		input,
-		hp.salt,
-		hp.time,
-		hp.memory,
-		uint8(hp.threads),
-		uint32(len(hp.hash)),
-	)
+	hash, err := deriveKey(hp.variant, input, hp.salt, hp.time, hp.memory, uint8(hp.threads), uint32(len(hp.hash)))
 	if err != nil {
 		return err
 	}
 
-	defer clear(hash)
-
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("verify password: %w", err)
+		return err //nolint:wrapcheck // Return context errors unchanged.
 	}
 
 	if subtle.ConstantTimeCompare(hash, hp.hash) != 1 {
