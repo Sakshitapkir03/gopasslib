@@ -348,31 +348,31 @@ func TestVerifyCounter(t *testing.T) {
 		wantErr     error
 	}{
 		{
-			name:        "current period",
+			name:        "current-period",
 			time:        now,
 			token:       "91819424",
 			wantCounter: wantCounter,
 		},
 		{
-			name:        "lookback period",
+			name:        "lookback-period",
 			time:        now.Add(30 * time.Second),
 			token:       "91819424",
 			wantCounter: wantCounter,
 		},
 		{
-			name:    "expired token",
+			name:    "expired-token",
 			time:    now.Add(60 * time.Second),
 			token:   "91819424",
 			wantErr: ErrTokenFailed,
 		},
 		{
-			name:    "short token",
+			name:    "short-token",
 			time:    now,
 			token:   "123456",
 			wantErr: ErrTokenFailed,
 		},
 		{
-			name:    "invalid token",
+			name:    "invalid-token",
 			time:    now,
 			token:   "abcdefgh",
 			wantErr: ErrTokenFailed,
@@ -404,12 +404,7 @@ func TestVerifyCounterZero(t *testing.T) {
 
 	now := time.Unix(0, 0)
 
-	code, err := otp.totp(now)
-	if err != nil {
-		t.Fatalf("totp() error = %v", err)
-	}
-
-	counter, err := otp.verifyCounter(now, code)
+	counter, err := otp.verifyCounter(now, "18920136")
 	if err != nil {
 		t.Fatalf("verifyCounter() error = %v", err)
 	}
@@ -429,28 +424,23 @@ func TestVerifyCounterCustomPeriod(t *testing.T) {
 	}
 
 	now := time.Unix(1234567890, 0)
-	wantCounter := uint64(now.Unix() / 60)
-
-	code, err := otp.totp(now)
-	if err != nil {
-		t.Fatalf("totp() error = %v", err)
-	}
+	wantCounter := uint64(20576131)
 
 	for _, test := range []struct {
 		name string
 		time time.Time
 	}{
 		{
-			name: "current period",
+			name: "current-period",
 			time: now,
 		},
 		{
-			name: "lookback period",
+			name: "lookback-period",
 			time: now.Add(60 * time.Second),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			counter, err := otp.verifyCounter(test.time, code)
+			counter, err := otp.verifyCounter(test.time, "16450756")
 			if err != nil {
 				t.Fatalf("verifyCounter() error = %v", err)
 			}
